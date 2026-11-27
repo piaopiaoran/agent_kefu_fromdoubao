@@ -123,7 +123,150 @@
     <!-- ================= 编排与权限 ================= -->
     <section class="view" id="view-orchestration">
       <div class="card">
-        <div class="card-head"><h3>一张图看懂协作</h3><span class="mini-note">并行 fan-out 用 LangGraph Send，merge 是 join 点</span></div>
+        <div class="card-head"><h3>多 Agent 拓扑</h3><span class="mini-note">7 个 Agent + 人工坐席 · 并行分支、审批回路与异步复盘</span></div>
+        <div class="topology-scroll">
+          <svg class="agent-topology" viewBox="0 0 1200 740" role="img" aria-labelledby="topology-title topology-desc">
+            <title id="topology-title">在线客服多 Agent 协作拓扑图</title>
+            <desc id="topology-desc">用户消息经过输入护栏、风控和意图识别，由调度 Agent 并行分派给知识库和订单 Agent。交接包合并后交给答复官，高危动作进入人工审批，会话结束后异步复盘。</desc>
+            <defs>
+              <marker id="topology-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#52647e" />
+              </marker>
+              <marker id="topology-arrow-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#e0a458" />
+              </marker>
+              <marker id="topology-arrow-async" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#7b8ba1" />
+              </marker>
+            </defs>
+
+            <!-- 主链路：输入安全与分诊 -->
+            <path class="topology-edge" d="M200 83 H245" />
+            <path class="topology-edge" d="M425 83 H470" />
+            <path class="topology-edge" d="M650 83 H695" />
+            <path class="topology-edge" d="M875 83 H930" />
+
+            <!-- Send × N：并行 fan-out -->
+            <path class="topology-edge" d="M1047 131 V180 H225 V235" />
+            <path class="topology-edge" d="M1047 180 H975 V235" />
+            <circle class="topology-hub" cx="1047" cy="180" r="4" />
+            <text class="topology-edge-label" x="1065" y="173">Send × N</text>
+
+            <!-- 专科 Agent 交接包汇入 join 点 -->
+            <path class="topology-edge" d="M370 289 H455" />
+            <path class="topology-edge" d="M830 289 H745" />
+            <path class="topology-tool-link" d="M225 343 V375" />
+            <path class="topology-tool-link" d="M975 343 V375" />
+            <path class="topology-edge" d="M600 333 V410" />
+            <path class="topology-edge" d="M600 510 V565" />
+
+            <!-- 工具放行、高危审批与批准后执行 -->
+            <path class="topology-edge" d="M745 607 H830" />
+            <text class="topology-edge-label" x="787" y="594" text-anchor="middle">放行</text>
+            <path class="topology-edge approval" d="M455 607 H370" />
+            <text class="topology-edge-label approval-label" x="412" y="594" text-anchor="middle">升级</text>
+            <path class="topology-edge approval" d="M225 655 V705 H975 V650" />
+            <text class="topology-edge-label approval-label" x="600" y="693" text-anchor="middle">审批通过 → executeTools → guardOutput</text>
+            <path class="topology-edge async" d="M975 575 V525" />
+            <text class="topology-edge-label" x="992" y="552">异步</text>
+
+            <!-- 入口与调度层 -->
+            <g class="topology-node user">
+              <rect x="30" y="45" width="170" height="76" rx="10" />
+              <text class="topology-title" x="115" y="77">用户消息</text>
+              <text class="topology-subtitle" x="115" y="99">Web · App · MiniApp</text>
+            </g>
+            <g class="topology-node guard">
+              <rect x="245" y="45" width="180" height="76" rx="10" />
+              <text class="topology-title" x="335" y="77">输入安全护栏</text>
+              <text class="topology-subtitle" x="335" y="99">guardInput · PII / 注入</text>
+            </g>
+            <g class="topology-node risk">
+              <rect x="470" y="45" width="180" height="76" rx="10" />
+              <text class="topology-title" x="560" y="77">情绪与风控 Agent</text>
+              <text class="topology-subtitle" x="560" y="99">riskPre / riskPost</text>
+            </g>
+            <g class="topology-node intent">
+              <rect x="695" y="45" width="180" height="76" rx="10" />
+              <text class="topology-title" x="785" y="77">意图识别 Agent</text>
+              <text class="topology-subtitle" x="785" y="99">intentNode · 分诊</text>
+            </g>
+            <g class="topology-node orchestrator">
+              <rect x="930" y="35" width="235" height="96" rx="12" />
+              <text class="topology-title" x="1047" y="67">工单与调度 Agent</text>
+              <text class="topology-subtitle" x="1047" y="91">orchestrator · 并行派单</text>
+              <text class="topology-meta" x="1047" y="113">预算 / SLA / 冲突仲裁</text>
+            </g>
+
+            <!-- 并行专科层 -->
+            <g class="topology-node knowledge">
+              <rect x="80" y="235" width="290" height="108" rx="12" />
+              <text class="topology-title" x="225" y="268">知识库问答 Agent</text>
+              <text class="topology-subtitle" x="225" y="292">政策检索 · 记忆召回</text>
+              <text class="topology-meta" x="225" y="318">claim + evidenceIds + citations</text>
+            </g>
+            <g class="topology-node merge">
+              <rect x="455" y="245" width="290" height="88" rx="12" />
+              <text class="topology-title" x="600" y="280">merge · 交接包合并</text>
+              <text class="topology-subtitle" x="600" y="306">保真校验 / 证据编号对齐</text>
+            </g>
+            <g class="topology-node order">
+              <rect x="830" y="235" width="290" height="108" rx="12" />
+              <text class="topology-title" x="975" y="268">订单业务 Agent</text>
+              <text class="topology-subtitle" x="975" y="292">订单 · 物流 · 售后窗口</text>
+              <text class="topology-meta" x="975" y="318">结构化事实 · 不持写权限</text>
+            </g>
+            <g class="topology-node tool">
+              <rect x="80" y="375" width="290" height="64" rx="9" />
+              <text class="topology-title" x="225" y="402">只读工具</text>
+              <text class="topology-subtitle" x="225" y="424">search_knowledge · recall_memory</text>
+            </g>
+            <g class="topology-node tool">
+              <rect x="830" y="375" width="290" height="64" rx="9" />
+              <text class="topology-title" x="975" y="402">只读工具</text>
+              <text class="topology-subtitle" x="975" y="424">get_order_status · get_shipment</text>
+            </g>
+
+            <!-- 答复、审批与异步复盘 -->
+            <g class="topology-node compose">
+              <rect x="455" y="410" width="290" height="100" rx="12" />
+              <text class="topology-title" x="600" y="443">答复官（编排层）</text>
+              <text class="topology-subtitle" x="600" y="468">composeNode · 强制引用</text>
+              <text class="topology-meta" x="600" y="490">只读合并证据，不执行写操作</text>
+            </g>
+            <g class="topology-node review">
+              <rect x="830" y="465" width="290" height="60" rx="10" />
+              <text class="topology-title" x="975" y="491">复盘评测 Agent</text>
+              <text class="topology-subtitle" x="975" y="512">异步 rubric · 不阻塞实时应答</text>
+            </g>
+            <g class="topology-node human">
+              <rect x="80" y="555" width="290" height="100" rx="12" />
+              <text class="topology-title" x="225" y="586">人工坐席 / 独立管理员</text>
+              <text class="topology-subtitle" x="225" y="611">approvalNode · interrupt</text>
+              <text class="topology-meta" x="225" y="633">批准 ≠ 放行 · 执行前重新授权</text>
+            </g>
+            <g class="topology-node gate">
+              <rect x="455" y="565" width="290" height="85" rx="12" />
+              <text class="topology-title" x="600" y="598">planActions → toolGate</text>
+              <text class="topology-subtitle" x="600" y="624">allow / escalate / deny</text>
+            </g>
+            <g class="topology-node output">
+              <rect x="830" y="575" width="290" height="75" rx="12" />
+              <text class="topology-title" x="975" y="606">用户答复</text>
+              <text class="topology-subtitle" x="975" y="629">guardOutput → recordTurn → END</text>
+            </g>
+          </svg>
+        </div>
+        <div class="topology-legend" aria-label="图例">
+          <span class="topology-key"><i class="sync"></i>同步调用</span>
+          <span class="topology-key"><i class="approval"></i>人工审批</span>
+          <span class="topology-key"><i class="async"></i>异步复盘</span>
+          <span class="topology-key"><i class="readonly"></i>只读工具连接</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>LangGraph 节点级执行流</h3><span class="mini-note">并行 fan-out 用 LangGraph Send，merge 是 join 点</span></div>
         <div class="graph">
           <div class="gnode entry">START</div>
           <div class="gstack">

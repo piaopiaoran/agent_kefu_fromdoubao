@@ -240,6 +240,58 @@ html, body {
 .cite-row .snippet { font-size: 11.5px; color: #a9b5c6; }
 .cite-row .src { font-size: 10.5px; color: var(--dim); font-family: var(--mono); margin-top: 2px; }
 
+/* ---------------- multi-agent topology ---------------- */
+.topology-scroll {
+  overflow-x: auto; background: #10151d; border: 1px solid var(--line-soft); border-radius: 8px;
+}
+.agent-topology { display: block; width: 100%; min-width: 0; height: auto; }
+.topology-node rect { fill: #151c26; stroke: #303b4d; stroke-width: 1.2; }
+.topology-node .topology-title {
+  fill: #dce5f0; font-size: 15px; font-weight: 600; text-anchor: middle;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+}
+.topology-node .topology-subtitle {
+  fill: #8e9aae; font-size: 12px; text-anchor: middle;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+.topology-node .topology-meta {
+  fill: #66758a; font-size: 11.5px; text-anchor: middle;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+}
+.topology-node.user rect { fill: rgba(106, 168, 255, .06); stroke: rgba(106, 168, 255, .32); }
+.topology-node.guard rect,
+.topology-node.risk rect { fill: rgba(224, 108, 117, .06); stroke: rgba(224, 108, 117, .35); }
+.topology-node.intent rect { fill: rgba(56, 189, 248, .07); stroke: rgba(56, 189, 248, .35); }
+.topology-node.orchestrator rect { fill: rgba(245, 158, 11, .08); stroke: rgba(245, 158, 11, .48); stroke-width: 1.5; }
+.topology-node.knowledge rect { fill: rgba(52, 211, 153, .07); stroke: rgba(52, 211, 153, .42); }
+.topology-node.order rect { fill: rgba(167, 139, 250, .07); stroke: rgba(167, 139, 250, .42); }
+.topology-node.merge rect { fill: rgba(224, 164, 88, .07); stroke: rgba(224, 164, 88, .4); }
+.topology-node.compose rect { fill: rgba(232, 121, 249, .06); stroke: rgba(232, 121, 249, .38); }
+.topology-node.tool rect { fill: #10161f; stroke: #33405a; stroke-dasharray: 4 3; }
+.topology-node.tool .topology-title { fill: #9fb0c6; font-size: 12.5px; }
+.topology-node.tool .topology-subtitle { font-size: 10.5px; }
+.topology-node.review rect { fill: rgba(148, 163, 184, .05); stroke: rgba(148, 163, 184, .3); }
+.topology-node.human rect,
+.topology-node.gate rect { fill: rgba(224, 164, 88, .07); stroke: rgba(224, 164, 88, .45); }
+.topology-node.output rect { fill: rgba(76, 194, 164, .08); stroke: rgba(76, 194, 164, .45); }
+.topology-edge {
+  fill: none; stroke: #52647e; stroke-width: 1.6; marker-end: url(#topology-arrow);
+}
+.topology-edge.approval { stroke: var(--warn); marker-end: url(#topology-arrow-warn); }
+.topology-edge.async { stroke: #7b8ba1; stroke-dasharray: 5 5; marker-end: url(#topology-arrow-async); }
+.topology-tool-link { fill: none; stroke: #3b4a60; stroke-width: 1.3; stroke-dasharray: 3 4; }
+.topology-hub { fill: var(--info); }
+.topology-edge-label {
+  fill: #74859d; font-size: 11px; font-family: var(--mono);
+}
+.topology-edge-label.approval-label { fill: var(--warn); }
+.topology-legend { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; color: var(--dim); font-size: 11px; }
+.topology-key { display: inline-flex; align-items: center; gap: 6px; }
+.topology-key i { display: inline-block; width: 24px; height: 0; border-top: 2px solid #52647e; }
+.topology-key i.approval { border-color: var(--warn); }
+.topology-key i.async { border-color: #7b8ba1; border-top-style: dashed; }
+.topology-key i.readonly { border-color: #3b4a60; border-top-style: dotted; }
+
 /* ---------------- graph ---------------- */
 .graph {
   display: flex; flex-direction: column; align-items: center; gap: 6px;
@@ -410,4 +462,7 @@ html, body {
   .nav { flex-direction: row; flex-wrap: wrap; }
   .split-2, .kv-4 { grid-template-columns: 1fr; }
   .topbar { flex-direction: column; }
+}
+@media (max-width: 600px) {
+  .agent-topology { min-width: 900px; }
 }
