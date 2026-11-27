@@ -1,0 +1,41 @@
+{
+  "name": "agent_kefu",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "在线客服多 Agent 中台：六层 Harness 落地 + LangGraph 并行 fan-out + 人工接管（面试学习向）",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "db:init": "node scripts/init-db.mjs",
+    "db:check": "node scripts/check-db.mjs",
+    "seed": "node scripts/seed.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "eval": "node scripts/eval.mjs",
+    "chat": "node scripts/chat.mjs",
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "LANGSMITH_TRACING=false node --test tests/*.test.js",
+    "check:llm": "node scripts/check-llm.mjs",
+    "check:smith": "node scripts/check-smith.mjs",
+    "usage": "node scripts/show-usage.mjs",
+    "check:eval": "node scripts/check-eval-health.mjs",
+    "eval:smith": "node scripts/eval-smith.mjs",
+    "demo": "node scripts/demo.mjs",
+    "review": "node scripts/review.mjs"
+  },
+  "dependencies": {
+    "@langchain/core": "^1.4.2",
+    "@langchain/langgraph": "^1.7.5",
+    "@langchain/langgraph-checkpoint-postgres": "^1.1.4",
+    "@langchain/openai": "^1.8.4",
+    "@typesafe-ai/sdk": "^0.7.0",
+    "dotenv": "^16.4.5",
+    "express": "^5.3.0",
+    "ioredis": "^5.4.1",
+    "langsmith": "^0.14.0",
+    "pg": "^8.13.1",
+    "zod": "^3.24.1"
+  }
+}

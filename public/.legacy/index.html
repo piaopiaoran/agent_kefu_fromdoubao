@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agent_harness_gongdan · 售后工单 Agent 控制台</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">AG</span>
+      <div>
+        <h1>售后工单 Agent</h1>
+        <p>Agent Harness 六层执行标准 · 面试学习控制台</p>
+      </div>
+    </div>
+    <div class="runtime" id="runtime"><span class="badge">加载中…</span></div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel side">
+      <section class="block">
+        <h2>身份（演示用）</h2>
+        <label class="field-label" for="tenantId">tenant_id</label>
+        <input class="input" id="tenantId" value="tenant-a" autocomplete="off">
+        <label class="field-label" for="userId">user_id</label>
+        <input class="input" id="userId" value="u-1" autocomplete="off">
+        <label class="field-label" for="role">role</label>
+        <select class="input" id="role">
+          <option value="user">user</option>
+          <option value="admin">admin</option>
+        </select>
+        <p class="warning">生产环境身份必须由 JWT / OIDC 会话注入；这里的请求头可随意切换，正是为了让越权风险看得见。</p>
+      </section>
+
+      <section class="block">
+        <h2>预设场景</h2>
+        <p class="scenario-tip" id="scenarioTip">第一次进来？点「政策咨询」这个按钮，就能完整走一遍查文档 → 出答案的链路。</p>
+        <div id="scenarios" class="scenarios"></div>
+      </section>
+
+      <section class="block">
+        <h2>Harness 六层</h2>
+        <div class="modules" id="modules"></div>
+        <p class="hint-block">L1–L10 是安全防线编号（Layer），不是模型层数。右侧「执行链 / 安全」标签里有逐条的人话解释。</p>
+      </section>
+
+      <section class="block">
+        <h2>工具 allowlist</h2>
+        <div class="tools" id="tools"></div>
+        <p class="hint-block">模型只能看到注册工具的描述；tool_call 是「请求」，执行权在 L5 网关。</p>
+      </section>
+    </aside>
+
+    <section class="panel chat">
+      <div class="chat-head">
+        <h2>工单对话</h2>
+        <span class="hint" id="traceHint">每次发送 = 一条 LangSmith trace</span>
+      </div>
+      <div class="messages" id="messages">
+        <div class="msg system">
+          <div class="msg-label">引导</div>
+          <div class="msg-body">试试左侧场景：政策咨询会查文档并给出处；退款请求会停在人工审批；注入攻击会被输入护栏（L3）直接拦截。</div>
+        </div>
+      </div>
+      <div class="approval" id="approval" hidden></div>
+      <div class="composer">
+        <textarea id="input" rows="3" placeholder="描述你的售后问题，或点击左侧场景…"></textarea>
+        <div class="composer-row">
+          <span class="status" id="status"></span>
+          <button class="btn primary" id="send">发送工单</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel inspect">
+      <div class="tabs" id="tabs">
+        <button class="tab active" data-tab="pipeline">执行链</button>
+        <button class="tab" data-tab="rag">RAG</button>
+        <button class="tab" data-tab="memory">记忆</button>
+        <button class="tab" data-tab="context">上下文</button>
+        <button class="tab" data-tab="usage">用量</button>
+        <button class="tab" data-tab="security">安全</button>
+        <button class="tab" data-tab="eval">评测</button>
+        <button class="tab" data-tab="learn">讲解</button>
+      </div>
+
+      <div class="tab-panel" id="tab-pipeline">
+        <h3>执行链 <span class="hint">4 段故事 / 11 步 · L = 防线编号，不是模型层数</span></h3>
+        <div id="flow"></div>
+        <h3>审计时间线 <span class="hint">点击节点看详情</span></h3>
+        <div class="audit" id="audit"></div>
+      </div>
+
+      <div class="tab-panel" id="tab-rag" hidden>
+        <h3>检索链路</h3>
+        <div class="stages" id="ragStages"><p class="empty">尚未检索</p></div>
+        <h3>降级事件</h3>
+        <div class="degradations" id="degradations"></div>
+        <h3>证据块（强制引用）</h3>
+        <div class="evidence" id="evidence"></div>
+        <h3>知识库文档 <span class="hint">全文在新页面</span></h3>
+        <div class="doc-entry">
+          <a class="btn primary" id="ragDocsOpen" href="/rag-docs.html" target="_blank" rel="noopener">打开知识库文档库 ↗</a>
+          <span class="hint" id="ragDocCount">统计中…</span>
+        </div>
+        <p class="hint-block">新标签页按当前租户展示全部生效文档与 chunk 原文，支持搜索与目录跳转。数据来自只读接口 <code>/api/rag/documents</code>，与上方证据块同源。</p>
+      </div>
+
+      <div class="tab-panel" id="tab-memory" hidden>
+        <h3>语义记忆 · 稳定事实</h3>
+        <div class="facts" id="facts"><p class="empty">加载中…</p></div>
+        <h3>情景记忆 · 蒸馏摘要</h3>
+        <div class="episodes" id="episodes"></div>
+        <p class="hint-block">两套召回源独立存表、分区注入；Checkpoint 只存图执行快照，不存长期记忆。</p>
+      </div>
+
+      <div class="tab-panel" id="tab-context" hidden>
+        <h3>共享窗口预算</h3>
+        <div class="budget" id="budget"></div>
+        <h3>裁剪记录</h3>
+        <div class="trimming" id="trimming"></div>
+        <p class="hint-block">填充优先级：系统指令 → Agent State → 近程轨迹 → 检索记忆 → 远端摘要；Headroom 强制预留 35%。这里是<b>估算 token</b>（中文 1 字≈1 token），只用于分配预算，不等于计费 token；真实用量看「用量」标签。</p>
+      </div>
+
+      <div class="tab-panel" id="tab-usage" hidden>
+        <h3>真实用量 <span class="hint">provider usage · 每次 LLM 调用一行</span></h3>
+        <div class="usage-summary" id="usageSummary"><p class="empty">尚未调用模型</p></div>
+        <div class="usage" id="usage"><p class="empty">尚未调用模型</p></div>
+        <h3>精排 / Rerank <span class="hint">独立外部服务 · 不并入上方主模型账本</span></h3>
+        <div class="usage" id="rerankUsage"><p class="empty">尚未触发精排</p></div>
+        <h3>口径说明</h3>
+        <p class="hint-block">上方记的是主模型返回的 <code>usage_metadata</code>，是真实计费 token；「上下文」标签里的是本地估算，两者不可混用。精排（Rerank）是独立外部服务，token 只进审计、不计入主模型账本，也不与上方数字相加。RAG / 记忆 / 工具节点本身不消耗模型 token，它们让下一轮 input 变大，可从相邻两次调用的 input 增量间接看出。成本按参考价折算，生产请用 <code>MODEL_PRICING_JSON</code> 按实际账单覆盖。</p>
+      </div>
+
+      <div class="tab-panel" id="tab-security" hidden>
+        <div class="primer">
+          <div class="primer-head">L1–L10 是什么 <span class="hint">L = Layer（防线编号），不是模型层数</span></div>
+          <div><b>一句话：</b>从「进得来」到「查得对」「调得稳」「说得安全」的十道关卡，编号约等于请求经过的顺序。</div>
+          <div><b>面试讲法：</b>挡坏输入（L1–L3）→ 检索不越权（L4）→ 工具不越权（L5–L6）→ 输出不泄密（L7）→ 全程可回查（L10）。</div>
+        </div>
+        <h3>L1–L10 防线地图 <span class="hint">每条先给人话，再给实现</span></h3>
+        <div class="layers" id="layers"></div>
+        <h3>本次决策</h3>
+        <div class="decisions" id="decisions"></div>
+      </div>
+
+      <div class="tab-panel" id="tab-learn" hidden>
+        <div class="learn" id="learn"></div>
+      </div>
+
+      <div class="tab-panel" id="tab-eval" hidden>
+        <div class="eval-head">
+          <h3>离线评测 · 趋势</h3>
+          <button class="btn mini" id="evalRefresh">刷新</button>
+        </div>
+        <div class="eval-summary" id="evalSummary"><p class="empty">切换至此标签时加载…</p></div>
+        <h3>指标走势 <span class="hint">按评测路径分组 · 左→右为时间正序</span></h3>
+        <div class="eval-series" id="evalSeries"></div>
+        <h3>最近批次</h3>
+        <div class="eval-runs" id="evalRuns"></div>
+        <p class="hint-block">数据读自本地 eval_runs 表（离线 experiment 产物）。两条路径的 overall 含义不同（eval:smith = 3 项均值；npm run eval = 用例通过率），已分开统计，不跨路径算 delta。在线 judge 分数在 LangSmith trace 的 Feedback 里看，不要混算。</p>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
