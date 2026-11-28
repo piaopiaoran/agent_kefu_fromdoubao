@@ -209,7 +209,12 @@ export function buildApp(runtime) {
     next();
   });
   app.use(express.json({ limit: "64kb" }));
-  app.use(express.static(publicDir, { index: "index.html" }));
+  // 控制台是观测工具，前端改动必须立刻可见：静态资源一律不缓存，避免新旧 app.js 与 HTML 混搭。
+  app.use(express.static(publicDir, {
+    index: "index.html",
+    etag: false,
+    setHeaders: (res) => res.setHeader("Cache-Control", "no-store"),
+  }));
 
   // -------------------------------------------------------------------------
   // 健康检查：一次看清模型 / 向量 / 追踪 / 预算 / 队列 / 工具 / 角色

@@ -1310,7 +1310,8 @@ async function loadReplay() {
     const b = $("replay-b-select");
     fillRunSelect(a, runs);
     fillRunSelect(b, runs);
-    if (runs[1] && !b.value) b.value = runs[1].trace_id;
+    // 默认让 B 选另一条运行，否则 A/B 会并排显示同一次结果，失去对比意义。
+    if (runs[1] && b.value === a.value) b.value = runs[1].trace_id;
     bindSelect(a, (v) => { selectReplay(v); renderAB(); });
     bindSelect(b, () => renderAB());
     if (!a.dataset.slider) {
