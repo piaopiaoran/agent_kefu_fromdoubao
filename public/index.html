@@ -21,6 +21,10 @@
     <nav id="nav" class="nav">
       <button class="nav-item active" data-view="chat"><span class="i">◇</span>对话与流水线</button>
       <button class="nav-item" data-view="orchestration"><span class="i">※</span>编排与权限</button>
+      <button class="nav-item" data-view="traces"><span class="i">≋</span>Trace 泳道</button>
+      <button class="nav-item" data-view="supervisor"><span class="i">⌘</span>Supervisor 决策</button>
+      <button class="nav-item" data-view="handoff"><span class="i">⇄</span>Handoff 检查</button>
+      <button class="nav-item" data-view="replay"><span class="i">◫</span>回放 / A/B</button>
       <button class="nav-item" data-view="statemachine"><span class="i">↻</span>三层状态机</button>
       <button class="nav-item" data-view="security"><span class="i">▣</span>十层安全</button>
       <button class="nav-item" data-view="budget"><span class="i">⏱</span>延迟预算</button>
@@ -307,6 +311,109 @@
       <div class="card">
         <div class="card-head"><h3>工具权限矩阵</h3><span class="mini-note">forbidden 的工具永远不进 allowlist</span></div>
         <div class="table-wrap"><table id="tool-matrix" class="matrix"></table></div>
+      </div>
+    </section>
+
+    <!-- ================= Trace 泳道 ================= -->
+    <section class="view" id="view-traces">
+      <div class="card">
+        <div class="card-head">
+          <h3>选择一次真实运行</h3>
+          <select id="trace-run-select" class="run-select" aria-label="选择 Trace"></select>
+        </div>
+        <div id="trace-summary" class="metric-strip"><p class="mini-note">正在读取运行记录…</p></div>
+        <p class="why"><b>怎么看</b>：横向位置代表发生时间，绿色长条是 Agent 持久化的实际 latency_ms；小刻度是审计事件时间点。点击任意节点或刻度，下钻查看结构化输入、决策与风险标记。</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Agent / 节点时间泳道</h3><span class="mini-note">审计事件 ≠ OTel 精确 Span，不伪造起止时间</span></div>
+        <div id="trace-waterfall" class="trace-waterfall"><p class="mini-note">选择运行后展示。</p></div>
+      </div>
+      <div class="card" id="trace-detail-card">
+        <div class="card-head"><h3>Span / 事件下钻</h3><span class="mini-note" id="trace-detail-title">尚未选择</span></div>
+        <div id="trace-span-detail" class="detail-empty">点击上方泳道查看事件详情。</div>
+      </div>
+    </section>
+
+    <!-- ================= Supervisor 决策 ================= -->
+    <section class="view" id="view-supervisor">
+      <div class="card">
+        <div class="card-head">
+          <h3>本次派单由什么决定</h3>
+          <select id="supervisor-run-select" class="run-select" aria-label="选择 Supervisor 运行"></select>
+        </div>
+        <div id="supervisor-summary" class="metric-strip"><p class="mini-note">正在读取决策审计…</p></div>
+        <p class="why"><b>展示边界</b>：这里只展示意图、规则命中、派单结果、预算与授权等结构化依据，不展示或还原模型的隐式思维链。</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>决策链</h3><span class="mini-note">intent → orchestrator → delegation → toolGate</span></div>
+        <div id="decision-chain" class="decision-chain"></div>
+      </div>
+      <div class="obs-grid">
+        <div class="card">
+          <div class="card-head"><h3>派单规则命中</h3><span class="mini-note">规则定义 + 本次真实结果</span></div>
+          <div id="dispatch-rules" class="decision-rules"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>预算与并行度</h3><span class="mini-note">超额走降级，不靠提示词自觉</span></div>
+          <div id="decision-budget"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>权限与动作闸门</h3><span class="mini-note">批准只解除人工确认，不绕过 scope</span></div>
+        <div id="permission-events" class="permission-events"></div>
+      </div>
+    </section>
+
+    <!-- ================= Handoff 证据检查 ================= -->
+    <section class="view" id="view-handoff">
+      <div class="card">
+        <div class="card-head">
+          <h3>交接包有没有把证据弄丢</h3>
+          <select id="handoff-run-select" class="run-select" aria-label="选择 Handoff 运行"></select>
+        </div>
+        <div id="handoff-flow" class="handoff-flow"><p class="mini-note">正在读取交接记录…</p></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>完整性与引用检查</h3><span class="mini-note">packet integrity / fidelity / citation grounding</span></div>
+        <div id="handoff-checks" class="check-list"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Agent 交接包</h3><span class="mini-note">点击展开 claim、工具、证据与风险标记</span></div>
+        <div id="handoff-packets" class="handoff-packets"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>最终引用 → 原始证据</h3><span class="mini-note">沿着 [证据N] 回溯 chunkId 与来源 Agent</span></div>
+        <div id="evidence-table" class="evidence-list"></div>
+      </div>
+    </section>
+
+    <!-- ================= 只读回放与 A/B ================= -->
+    <section class="view" id="view-replay">
+      <div class="card">
+        <div class="card-head"><h3>Run A · 只读 checkpoint 回放</h3><select id="replay-a-select" class="run-select" aria-label="选择回放 Run A"></select></div>
+        <div class="replay-toolbar">
+          <button id="replay-prev" class="ghost" type="button">上一步</button>
+          <button id="replay-next" class="primary" type="button">下一步</button>
+          <input id="replay-slider" type="range" min="0" max="0" value="0" aria-label="Checkpoint 步骤" />
+          <span id="replay-position" class="badge">0 / 0</span>
+        </div>
+        <div id="replay-status" class="mini-note">只读取 getStateHistory；不会 invoke / resume，也不会再次执行工具。</div>
+      </div>
+      <div class="replay-grid">
+        <div class="card">
+          <div class="card-head"><h3>当前状态</h3><span class="mini-note" id="replay-node">—</span></div>
+          <div id="replay-current" class="state-view"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>State Diff</h3><span class="mini-note">当前 checkpoint 相对上一 checkpoint</span></div>
+          <div id="state-diff" class="state-diff"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>双 Run A/B 对比</h3><span class="mini-note">比较真实持久化结果，不重新运行模型</span></div>
+        <div class="ab-picker"><span class="badge">Run B</span><select id="replay-b-select" class="run-select" aria-label="选择对比 Run B"></select></div>
+        <div id="ab-metrics" class="ab-metrics"></div>
+        <div id="ab-answers" class="ab-answers"></div>
       </div>
     </section>
 

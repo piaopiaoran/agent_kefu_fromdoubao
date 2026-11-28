@@ -12,6 +12,10 @@ const IDENTITY = { userId: "u-1001", tenantId: "tenant-a" };
 const VIEW_META = {
   chat: { title: "对话与流水线", sub: "一条用户消息怎么走完 7 个角色、19 个节点，以及它在哪一步开始等人类签字。" },
   orchestration: { title: "编排与权限", sub: "谁负责什么、谁能拿哪个工具，以及为什么要把「派单」和「答复」拆成两个角色。" },
+  traces: { title: "Trace 泳道", sub: "把一次真实运行摊在时间轴上：哪个 Agent 在什么时候结束、花了多久、中间有哪些审计刻度。" },
+  supervisor: { title: "Supervisor 决策", sub: "派单是决策不是生成：意图、规则命中、预算、授权与人工闸门，全部给出结构化依据。" },
+  handoff: { title: "Handoff 检查", sub: "并行 Agent 交回来的包有没有丢证据、引用能不能回溯到 chunk、保真校验有没有放行可疑结论。" },
+  replay: { title: "只读回放 / A/B", sub: "沿 checkpoint 单步回看状态变化，再把两次真实运行并排比；回放绝不重新执行工具。" },
   statemachine: { title: "三层状态机", sub: "会话生命周期 / 单轮状态 / LangGraph checkpoint，各自负责不同粒度的恢复。" },
   security: { title: "十层安全", sub: "从限流到审计的纵深防御；每层都有明确的 fail-open 还是 fail-close。" },
   budget: { title: "延迟预算", sub: "TTFT、快慢路径、硬超时三条线，以及每种超时的降级去处。" },
@@ -202,6 +206,10 @@ function navInit() {
       loaded.add(view);
       if (view === "eval") loadEval();
       if (view === "rag") loadRag();
+      if (view === "traces") loadTraces();
+      if (view === "supervisor") loadSupervisor();
+      if (view === "handoff") loadHandoff();
+      if (view === "replay") loadReplay();
       if (view === "statemachine" && state.sessionId) loadSessionDetail(state.sessionId);
     });
   });
@@ -948,6 +956,476 @@ function renderInterview() {
     ["前端是观测台不是工作台", "这里刻意把每条消息的内部结构暴露出来，方便面试讲解；真实坐席台需要工单队列、快捷话术、SLA 倒计时。"],
   ];
   $("tradeoffs").innerHTML = tradeoffs.map(([t, d]) => `<div class="trade"><b>${cls(t)}</b>：${cls(d)}</div>`).join("");
+}
+
+/* ------------------------------------------------------------------ */
+/* 多 Agent 观测：Trace / Supervisor / Handoff / 回放                  */
+/* ------------------------------------------------------------------ */
+const obs = { runs: [], detail: new Map(), replay: new Map(), snapshots: [], idx: 0, trace: "", current: null };
+
+const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const timeMs = (v) => { const t = Date.parse(v); return Number.isFinite(t) ? t : null; };
+const clock = (v) => (v ? new Date(v).toLocaleTimeString("zh-CN", { hour12: false }) : "—");
+const at = (v) => `${Math.max(0, Math.min(1, v)) * 100}%`;
+const decisionCls = (d) => (d === "deny" || d === "reject" ? "bad" : d === "escalate" || d === "degrade" || d === "sanitize" ? "warn" : "good");
+const kvLine = (detail) => Object.entries(detail ?? {})
+  .map(([k, v]) => `${k}=${v && typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ");
+const cut = (s, n = 160) => { const t = String(s ?? ""); return t.length > n ? `${t.slice(0, n)}…` : t; };
+const metric = (label, value, kind = "") => `<div class="metric ${kind}"><label>${cls(label)}</label><span>${cls(value)}</span></div>`;
+
+async function ensureRuns(force = false) {
+  if (obs.runs.length && !force) return obs.runs;
+  const j = await api("/api/runs?limit=60");
+  obs.runs = j.runs ?? [];
+  return obs.runs;
+}
+
+function fillRunSelect(el, runs) {
+  if (!el) return;
+  const keep = el.value;
+  el.innerHTML = runs.length
+    ? runs.map((r) => {
+      const agents = (r.agents ?? []).join("+") || "未派单";
+      const label = `#${r.turn_no} · ${shortId(r.trace_id)} · ${agents} · ${ms(r.latency_ms)} · ${String(r.user_text ?? "").slice(0, 20)}`;
+      return `<option value="${cls(r.trace_id)}">${cls(label)}</option>`;
+    }).join("")
+    : `<option value="">没有可用的持久化运行</option>`;
+  if (keep && runs.some((r) => r.trace_id === keep)) el.value = keep;
+}
+
+async function loadRunDetail(traceId) {
+  if (!traceId) return null;
+  if (!obs.detail.has(traceId)) obs.detail.set(traceId, await api(`/api/runs/${traceId}`));
+  return obs.detail.get(traceId);
+}
+
+function bindSelect(el, fn) {
+  if (!el || el.dataset.bound) return;
+  el.dataset.bound = "1";
+  el.addEventListener("change", () => fn(el.value));
+}
+
+/* ---------------------------- Trace 泳道 ---------------------------- */
+async function loadTraces(force = false) {
+  try {
+    const runs = await ensureRuns(force);
+    const sel = $("trace-run-select");
+    fillRunSelect(sel, runs);
+    bindSelect(sel, renderTrace);
+    await renderTrace(sel.value);
+  } catch (err) {
+    $("trace-waterfall").innerHTML = `<p class="mini-note">读取运行记录失败：${cls(err.message)}</p>`;
+  }
+}
+
+async function renderTrace(traceId) {
+  if (!traceId) {
+    $("trace-waterfall").innerHTML = `<p class="mini-note">还没有持久化运行，先在对话页发一条消息。</p>`;
+    return;
+  }
+  const j = await loadRunDetail(traceId);
+  if (!j) return;
+  obs.current = j;
+  const { run, agentRuns, audit } = j;
+
+  $("trace-summary").innerHTML = [
+    metric("Trace", shortId(run.trace_id)),
+    metric("Turn", `#${run.turn_no}`),
+    metric("派单", (run.agents ?? []).join(" + ") || "未派单"),
+    metric("TTFT", ms(run.ttft_ms)),
+    metric("总耗时", ms(run.latency_ms)),
+    metric("Token", String(run.tokens ?? "—")),
+    metric("单轮状态", run.turn_state ?? "—"),
+  ].join("");
+
+  const lanes = agentRuns.map((a) => {
+    const end = timeMs(a.created_at);
+    const lat = num(a.latency_ms) ?? 0;
+    return { ...a, end, start: end === null ? null : end - lat, lat };
+  });
+  const marks = audit.map((a) => timeMs(a.created_at)).filter((t) => t !== null);
+  const bounds = [...marks, ...lanes.flatMap((l) => [l.start, l.end]).filter((t) => t !== null)];
+  const t0 = bounds.length ? Math.min(...bounds) : 0;
+  const t1 = bounds.length ? Math.max(...bounds) : 1;
+  const total = Math.max(1, t1 - t0);
+
+  const laneHtml = lanes.length
+    ? lanes.map((l, i) => {
+      const left = l.start === null ? 0 : (l.start - t0) / total;
+      const width = Math.max(0.004, l.lat / total);
+      return `<div class="wf-row">
+        <div class="wf-label"><b>${cls(l.agent_id)}</b><span>${cls(l.role ?? "")}</span></div>
+        <div class="wf-track">
+          <i class="wf-bar" style="left:${at(left)};width:${at(width)}" data-kind="agent" data-i="${i}"></i>
+          <span class="wf-time" style="left:${at(Math.min(0.94, left + width))}">${ms(l.lat)} · ${cls(l.status ?? "")}</span>
+        </div>
+      </div>`;
+    }).join("")
+    : `<div class="wf-row"><div class="wf-label"><b>—</b><span>本轮无并行 Agent</span></div><div class="wf-track"></div></div>`;
+
+  const tickHtml = audit.map((a, i) => {
+    const t = timeMs(a.created_at);
+    const left = t === null ? 0 : (t - t0) / total;
+    return `<button type="button" class="wf-tick ${decisionCls(a.decision)}" style="left:${at(left)}"
+      data-kind="event" data-i="${i}" title="${cls(a.node)} · ${cls(a.event)} · ${cls(a.decision)} · ${clock(a.created_at)}"></button>`;
+  }).join("");
+
+  $("trace-waterfall").innerHTML = `
+    <div class="wf-head"><span>Agent / 节点</span><span>0ms → ${ms(total)}（审计首尾时间差）</span></div>
+    ${laneHtml}
+    <div class="wf-row wf-events">
+      <div class="wf-label"><b>audit</b><span>${audit.length} 条事件</span></div>
+      <div class="wf-track">${tickHtml}</div>
+    </div>
+    <p class="mini-note">Agent 条带按「完成时刻 − latency_ms」反推绘制；审计刻度只有时间点，没有起止时间，因此不画成 Span。</p>`;
+
+  const wf = $("trace-waterfall");
+  if (!wf.dataset.bound) {
+    wf.dataset.bound = "1";
+    wf.addEventListener("click", (e) => {
+      const el = e.target.closest("[data-kind]");
+      if (!el || !obs.current) return;
+      const i = Number(el.dataset.i);
+      if (el.dataset.kind === "agent") {
+        const a = obs.current.agentRuns[i];
+        showSpan(`${a.agent_id} · ${a.role ?? ""}`, { 状态: a.status, 耗时: a.latency_ms, token: a.tokens, packet: a.packet });
+      } else {
+        const a = obs.current.audit[i];
+        showSpan(`${a.node} · ${a.event}`, { 决策: a.decision, 时间: a.created_at, risk_flags: a.risk_flags, detail: a.detail });
+      }
+    });
+  }
+  showSpan("尚未选择", { 提示: "点击上方条带或刻度查看结构化字段" });
+}
+
+function showSpan(title, obj) {
+  $("trace-detail-title").textContent = title;
+  $("trace-span-detail").innerHTML = `<pre class="json">${cls(JSON.stringify(obj, null, 2))}</pre>`;
+}
+
+/* -------------------------- Supervisor 决策 ------------------------- */
+const CHAIN_EVENTS = new Set([
+  "intent_classified", "dispatch_plan", "action_plan", "tool_authorization", "human_decision",
+  "tool_executed", "handoff_merged", "answer_composed", "output_guard", "escalated", "request_rejected",
+]);
+
+async function loadSupervisor() {
+  try {
+    const runs = await ensureRuns();
+    const sel = $("supervisor-run-select");
+    fillRunSelect(sel, runs);
+    bindSelect(sel, renderSupervisor);
+    await renderSupervisor(sel.value);
+  } catch (err) {
+    $("supervisor-summary").innerHTML = `<p class="mini-note">读取失败：${cls(err.message)}</p>`;
+  }
+}
+
+async function renderSupervisor(traceId) {
+  if (!traceId) return;
+  const j = await loadRunDetail(traceId);
+  if (!j) return;
+  const { run, audit, agentRuns, budgets } = j;
+  const intent = audit.find((a) => a.event === "intent_classified")?.detail ?? {};
+  const dispatch = audit.find((a) => a.event === "dispatch_plan")?.detail ?? {};
+  const used = agentRuns.reduce((s, a) => s + (num(a.tokens) ?? 0), 0);
+  const budget = num(dispatch.tokenBudget) ?? num(budgets?.globalTokenBudget) ?? 0;
+
+  $("supervisor-summary").innerHTML = [
+    metric("派单模式", dispatch.mode ?? "—"),
+    metric("命中 Agent", (dispatch.agents ?? []).join(" + ") || "未派单"),
+    metric("识别方式", intent.method ?? "—"),
+    metric("意图置信度", intent.confidence == null ? "—" : String(intent.confidence)),
+    metric("升级", dispatch.escalate ? "需要" : "否"),
+    metric("Token 使用", `${used} / ${budget || "—"}`),
+  ].join("");
+
+  const steps = audit.filter((a) => CHAIN_EVENTS.has(a.event));
+  $("decision-chain").innerHTML = steps.length ? steps.map((a) => `
+    <div class="chain-step">
+      <span class="badge ${decisionCls(a.decision)}">${cls(a.decision)}</span>
+      <div class="chain-body">
+        <b>${cls(a.node)} · ${cls(a.event)}</b>
+        <p>${cls(cut(kvLine(a.detail), 220)) || "（无结构化 detail）"}</p>
+      </div>
+      <time>${clock(a.created_at)}</time>
+    </div>`).join("") : `<p class="mini-note">这次运行没有留下决策类审计事件。</p>`;
+
+  const scope = dispatch.delegation?.scope ?? [];
+  $("dispatch-rules").innerHTML = `
+    <div class="rule-row"><span>意图域</span><b>${cls((intent.domains ?? run.domains ?? []).join(" + ") || "—")}</b></div>
+    <div class="rule-row"><span>识别方式 / 置信度</span><b>${cls(intent.method ?? "—")} · ${cls(intent.confidence ?? "—")}</b></div>
+    <div class="rule-row"><span>判定原因</span><b>${cls(intent.reason ?? "—")}</b></div>
+    <div class="rule-row"><span>派单结果</span><b>${cls((dispatch.agents ?? []).join(" + ") || "未派单")}</b></div>
+    <div class="rule-row"><span>并行/串行</span><b>${cls(dispatch.mode ?? "—")}（上限 ${cls(budgets?.maxParallel ?? "—")}）</b></div>
+    <div class="rule-row"><span>优先级 / 升级</span><b>${cls(dispatch.priority ?? "—")} · ${dispatch.escalate ? "需升级" : "不升级"}</b></div>
+    <div class="rule-row"><span>授权范围</span><b>${scope.length ? scope.map((s) => `<code>${cls(s)}</code>`).join(" ") : "—"}</b></div>
+    <div class="rule-row"><span>委派凭证</span><b>${cls(dispatch.delegation ? `jti ${shortId(dispatch.delegation.jti)} · chain ${(dispatch.delegation.chain ?? []).join(">")}` : "—")}</b></div>
+    <p class="mini-note">以上均为本次运行持久化的审计字段，不是从提示词里猜的。</p>`;
+
+  const rows = agentRuns.map((a) => `
+    <div class="budget-row">
+      <div class="rr-top"><span>${cls(a.agent_id)}</span><span>${a.tokens ?? 0} tok · ${ms(a.latency_ms)}</span></div>
+      <div class="bar"><i class="${budget && (a.tokens ?? 0) / budget > 0.6 ? "warn" : ""}" style="width:${at(budget ? (a.tokens ?? 0) / budget : 0)}"></i></div>
+    </div>`).join("");
+  $("decision-budget").innerHTML = `
+    <div class="budget-total">
+      <div class="rr-top"><span>全局已用</span><span>${used} / ${budget || "—"} tok</span></div>
+      <div class="bar"><i class="${budget && used / budget > 0.8 ? "bad" : ""}" style="width:${at(budget ? used / budget : 0)}"></i></div>
+    </div>
+    ${rows || `<p class="mini-note">本轮没有 Agent 运行记录。</p>`}
+    <p class="mini-note">并行上限 ${cls(budgets?.maxParallel ?? "—")}；超额由代码裁剪，不依赖提示词自我约束。</p>`;
+
+  const gates = audit.filter((a) => ["toolGate", "humanApproval", "executeTools", "reject"].includes(a.node));
+  $("permission-events").innerHTML = gates.length ? gates.map((a) => {
+    const d = a.detail ?? {};
+    return `<div class="perm-row">
+      <span class="badge ${decisionCls(a.decision)}">${cls(a.decision)}</span>
+      <b>${cls(a.node)} · ${cls(a.event)}</b>
+      <span class="mini-note">${cls([d.tool, d.agent, d.reason].filter(Boolean).join(" · ")) || "—"}</span>
+      <time>${clock(a.created_at)}</time>
+    </div>`;
+  }).join("") : `<p class="mini-note">本轮没有触发工具闸门或人工审批。</p>`;
+}
+
+/* --------------------------- Handoff 检查 --------------------------- */
+async function loadHandoff() {
+  try {
+    const runs = await ensureRuns();
+    const sel = $("handoff-run-select");
+    fillRunSelect(sel, runs);
+    bindSelect(sel, renderHandoff);
+    await renderHandoff(sel.value);
+  } catch (err) {
+    $("handoff-flow").innerHTML = `<p class="mini-note">读取失败：${cls(err.message)}</p>`;
+  }
+}
+
+async function renderHandoff(traceId) {
+  if (!traceId) return;
+  const j = await loadRunDetail(traceId);
+  if (!j) return;
+  const { run, agentRuns, handoffs } = j;
+  const packets = agentRuns.map((a) => a.packet).filter(Boolean);
+
+  $("handoff-flow").innerHTML = handoffs.length ? `
+    <div class="flow-line">
+      <span class="node-pill">orchestrator</span><span class="arrow">→</span>
+      ${handoffs.map((h) => `<span class="node-pill">${cls(h.from_agent)}</span>`).join("")}
+      <span class="arrow">⇢</span><span class="node-pill">${cls(handoffs[0].to_agent)}</span>
+    </div>
+    <div class="flow-meta">${handoffs.map((h) => `<span class="chip">${cls(h.from_agent)} → ${cls(h.to_agent)} · ${cls(h.stage)}</span>`).join("")}</div>`
+    : `<p class="mini-note">这次运行没有并行 Agent 交接（单域直答或提前拒答）。</p>`;
+
+  const required = ["id", "agentId", "claim", "evidenceIds", "citations", "confidence"];
+  const issues = [];
+  packets.forEach((p) => {
+    const missing = required.filter((k) => p[k] == null);
+    if (missing.length) issues.push({ level: "bad", text: `${p.agentId} 缺字段：${missing.join(", ")}` });
+    else if (!(p.evidenceIds ?? []).length) issues.push({ level: "warn", text: `${p.agentId} 没有证据编号（claim 无法回溯）` });
+    if ((p.riskFlags ?? []).length) issues.push({ level: "warn", text: `${p.agentId} 带风险标记：${(p.riskFlags ?? []).join(", ")}` });
+  });
+  const fidelity = handoffs.filter((h) => h.fidelity).length;
+  const evidenceUnion = new Set([
+    ...handoffs.flatMap((h) => h.evidence_ids ?? []),
+    ...packets.flatMap((p) => p.evidenceIds ?? []),
+  ]);
+  const citations = run.citations ?? [];
+  const grounded = citations.filter((c) => evidenceUnion.has(c.chunkId));
+  const missingCite = citations.filter((c) => !evidenceUnion.has(c.chunkId));
+
+  const checks = [
+    {
+      ok: packets.length > 0 && !issues.some((i) => i.level === "bad"),
+      title: "交接包完整性",
+      detail: `${packets.length} 个包 · 必需字段 ${required.length} 项`,
+      extra: issues.length ? issues.map((i) => `<li class="${i.level}">${cls(i.text)}</li>`).join("") : `<li class="good">所有包字段齐全</li>`,
+    },
+    {
+      ok: handoffs.length ? fidelity === handoffs.length : null,
+      title: "保真校验（fidelity）",
+      detail: handoffs.length ? `${fidelity} / ${handoffs.length} 条交接通过` : "无交接记录",
+      extra: handoffs.length ? handoffs.map((h) => `<li class="${h.fidelity ? "good" : "bad"}">${cls(h.from_agent)} → ${cls(h.to_agent)} · ${h.fidelity ? "通过" : "不通过"}</li>`).join("") : "",
+    },
+    {
+      ok: citations.length ? missingCite.length === 0 : null,
+      title: "引用可溯源",
+      detail: citations.length ? `${grounded.length} / ${citations.length} 条引用能在交接证据里找到 chunkId` : "本轮没有引用",
+      extra: missingCite.length ? missingCite.slice(0, 6).map((c) => `<li class="bad">[证据${cls(c.n)}] ${cls(c.docTitle ?? "")} · ${cls(shortId(c.chunkId))} 未出现在交接包</li>`).join("") : "",
+    },
+  ];
+
+  $("handoff-checks").innerHTML = checks.map((c) => `
+    <div class="check-row">
+      <span class="badge ${c.ok === true ? "good" : c.ok === false ? "bad" : ""}">${c.ok === true ? "pass" : c.ok === false ? "fail" : "n/a"}</span>
+      <div>
+        <b>${cls(c.title)}</b>
+        <p>${cls(c.detail)}</p>
+        ${c.extra ? `<ul class="check-list-body">${c.extra}</ul>` : ""}
+      </div>
+    </div>`).join("");
+
+  $("handoff-packets").innerHTML = packets.length ? packets.map((p, i) => `
+    <details class="packet" ${i === 0 ? "open" : ""}>
+      <summary>
+        <b>${cls(p.agentId)}</b>
+        <span class="mini-note">${cls(p.role ?? "")}</span>
+        <span class="badge ${p.needsEscalation ? "warn" : "good"}">${p.needsEscalation ? "需升级" : "ok"}</span>
+        <span class="mini-note">conf ${cls(p.confidence ?? "—")} · ${p.costTokens ?? 0} tok · ${ms(p.latencyMs)}</span>
+      </summary>
+      <div class="packet-body">
+        <p class="packet-claim">${cls(p.claim ?? "（无 claim）")}</p>
+        <p class="mini-note">${cls(cut(p.detail, 400))}</p>
+        <div class="chip-line">
+          <span class="chip">证据 ${(p.evidenceIds ?? []).length}</span>
+          <span class="chip">引用 ${(p.citations ?? []).length}</span>
+          <span class="chip">工具 ${(p.toolCalls ?? []).length}</span>
+          ${(p.riskFlags ?? []).map((f) => `<span class="chip bad">${cls(f)}</span>`).join("")}
+        </div>
+        ${(p.evidenceIds ?? []).length ? `<div class="id-list">${p.evidenceIds.map((id) => `<code>${cls(shortId(id))}</code>`).join("")}</div>` : ""}
+      </div>
+    </details>`).join("") : `<p class="mini-note">本轮没有交接包。</p>`;
+
+  $("evidence-table").innerHTML = citations.length ? `
+    <table class="ev-table">
+      <thead><tr><th>#</th><th>文档</th><th>score</th><th>chunkId</th><th>来源 Agent</th></tr></thead>
+      <tbody>${citations.map((c) => {
+        const owners = packets.filter((p) => (p.evidenceIds ?? []).includes(c.chunkId)).map((p) => p.agentId);
+        return `<tr>
+          <td>[证据${cls(c.n)}]</td>
+          <td>${cls(c.docTitle ?? "—")}</td>
+          <td class="mono">${c.score == null ? "—" : Number(c.score).toFixed(3)}</td>
+          <td class="mono">${cls(shortId(c.chunkId))}</td>
+          <td>${owners.length ? owners.map((o) => `<span class="chip">${cls(o)}</span>`).join("") : `<span class="chip bad">未落地</span>`}</td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table>` : `<p class="mini-note">本轮没有引用。</p>`;
+}
+
+/* ------------------------ 只读回放 / A-B 对比 ------------------------ */
+async function loadReplay() {
+  try {
+    const runs = await ensureRuns();
+    const a = $("replay-a-select");
+    const b = $("replay-b-select");
+    fillRunSelect(a, runs);
+    fillRunSelect(b, runs);
+    if (runs[1] && !b.value) b.value = runs[1].trace_id;
+    bindSelect(a, (v) => { selectReplay(v); renderAB(); });
+    bindSelect(b, () => renderAB());
+    if (!a.dataset.slider) {
+      a.dataset.slider = "1";
+      $("replay-prev").addEventListener("click", () => stepReplay(-1));
+      $("replay-next").addEventListener("click", () => stepReplay(1));
+      $("replay-slider").addEventListener("input", (e) => { obs.idx = Number(e.target.value); paintReplay(); });
+    }
+    await selectReplay(a.value);
+    renderAB();
+  } catch (err) {
+    $("replay-status").textContent = `读取失败：${err.message}`;
+  }
+}
+
+async function selectReplay(traceId) {
+  if (!traceId) return;
+  obs.trace = traceId;
+  $("replay-status").textContent = "正在读取 checkpoint 历史（只读）…";
+  try {
+    let j = obs.replay.get(traceId);
+    if (!j) { j = await api(`/api/runs/${traceId}/replay`); obs.replay.set(traceId, j); }
+    obs.snapshots = j.snapshots ?? [];
+    obs.idx = Math.max(0, obs.snapshots.length - 1);
+    const slider = $("replay-slider");
+    slider.max = String(Math.max(0, obs.snapshots.length - 1));
+    slider.value = String(obs.idx);
+    $("replay-status").textContent = obs.snapshots.length
+      ? `只读：getStateHistory 命中 ${obs.snapshots.length} 个 checkpoint（扫描 ${j.scanned} 条${j.truncated ? "，已截断" : ""}）；不会 invoke / resume。`
+      : `这个 trace 没有可读 checkpoint（可能来自旧版本会话）。`;
+    paintReplay();
+  } catch (err) {
+    $("replay-status").textContent = `读取 checkpoint 失败：${err.message}`;
+  }
+}
+
+function stepReplay(delta) {
+  if (!obs.snapshots.length) return;
+  obs.idx = Math.max(0, Math.min(obs.snapshots.length - 1, obs.idx + delta));
+  $("replay-slider").value = String(obs.idx);
+  paintReplay();
+}
+
+function paintReplay() {
+  const s = obs.snapshots[obs.idx];
+  $("replay-position").textContent = `${obs.snapshots.length ? obs.idx + 1 : 0} / ${obs.snapshots.length}`;
+  if (!s) {
+    $("replay-node").textContent = "—";
+    $("replay-current").innerHTML = `<p class="mini-note">没有 checkpoint 可展示。</p>`;
+    $("state-diff").innerHTML = `<p class="mini-note">—</p>`;
+    return;
+  }
+  const v = s.values ?? {};
+  $("replay-node").textContent = `step ${s.step ?? "?"} · next ${(s.next ?? []).join(", ") || "END"} · ${clock(s.createdAt)}`;
+  const block = (title, obj) => `<div class="state-block"><h4>${cls(title)}</h4><pre class="json">${cls(JSON.stringify(obj, null, 2))}</pre></div>`;
+  $("replay-current").innerHTML = [
+    block("已写入 / 待执行", { next: s.next, source: s.source }),
+    v.intent ? block("intent", v.intent) : "",
+    v.dispatch ? block("dispatch", v.dispatch) : "",
+    (v.packets ?? []).length ? block(`packets (${v.packets.length})`, v.packets.map((p) => ({ agentId: p.agentId, claim: cut(p.claim, 90), confidence: p.confidence, evidenceIds: (p.evidenceIds ?? []).length }))) : "",
+    (v.toolPlan ?? []).length ? block("toolPlan", v.toolPlan) : "",
+    (v.toolResults ?? []).length ? block("toolResults", v.toolResults) : "",
+    v.approval ? block("approval", v.approval) : "",
+    v.verdict ? block("verdict", { verdict: v.verdict, refusalReason: v.refusalReason, finalAnswer: cut(v.finalAnswer, 200) }) : "",
+  ].join("");
+
+  const prev = obs.snapshots[obs.idx - 1];
+  if (!prev) {
+    $("state-diff").innerHTML = `<p class="mini-note">第一个 checkpoint，没有上一状态可比。</p>`;
+    return;
+  }
+  const changed = [];
+  for (const key of Object.keys(v)) {
+    const a = JSON.stringify(prev.values?.[key]);
+    const b = JSON.stringify(v[key]);
+    if (a !== b) changed.push({ key, from: a, to: b });
+  }
+  $("state-diff").innerHTML = changed.length ? changed.map((c) => `
+    <div class="diff-row">
+      <b>${cls(c.key)}</b>
+      <div class="diff-old">${cls(cut(c.from === undefined ? "（不存在）" : c.from, 150))}</div>
+      <div class="diff-new">${cls(cut(c.to === undefined ? "（已移除）" : c.to, 150))}</div>
+    </div>`).join("") : `<p class="mini-note">这一步没有改变任何观测字段。</p>`;
+}
+
+function renderAB() {
+  const aId = $("replay-a-select")?.value;
+  const bId = $("replay-b-select")?.value;
+  const a = obs.runs.find((r) => r.trace_id === aId);
+  const b = obs.runs.find((r) => r.trace_id === bId);
+  if (!a || !b) {
+    $("ab-metrics").innerHTML = `<p class="mini-note">需要两条运行才能对比。</p>`;
+    $("ab-answers").innerHTML = "";
+    return;
+  }
+  const rows = [
+    ["TTFT", ms(a.ttft_ms), ms(b.ttft_ms)],
+    ["总耗时", ms(a.latency_ms), ms(b.latency_ms)],
+    ["Token", String(a.tokens ?? "—"), String(b.tokens ?? "—")],
+    ["成本", a.cost_usd == null ? "—" : `$${Number(a.cost_usd).toFixed(4)}`, b.cost_usd == null ? "—" : `$${Number(b.cost_usd).toFixed(4)}`],
+    ["派单 Agent", (a.agents ?? []).join("+") || "无", (b.agents ?? []).join("+") || "无"],
+    ["意图域", (a.domains ?? []).join("+") || "—", (b.domains ?? []).join("+") || "—"],
+    ["单轮状态", a.turn_state ?? "—", b.turn_state ?? "—"],
+    ["引用数", String((a.citations ?? []).length), String((b.citations ?? []).length)],
+    ["升级", a.escalated ? "是" : "否", b.escalated ? "是" : "否"],
+  ];
+  $("ab-metrics").innerHTML = `<table class="ab-table">
+    <thead><tr><th>指标</th><th>A · ${cls(shortId(a.trace_id))}</th><th>B · ${cls(shortId(b.trace_id))}</th></tr></thead>
+    <tbody>${rows.map(([k, x, y]) => `<tr><td>${cls(k)}</td><td class="mono">${cls(x)}</td><td class="mono">${cls(y)}</td></tr>`).join("")}</tbody>
+  </table>`;
+  $("ab-answers").innerHTML = [["A", a], ["B", b]].map(([tag, r]) => `
+    <div class="ab-answer">
+      <div class="ab-head"><span class="badge">${tag}</span><span class="mini-note">${cls(r.user_text ?? "")}</span></div>
+      <p>${cls(r.answer ?? "（无答复）")}</p>
+    </div>`).join("");
 }
 
 /* ------------------------------------------------------------------ */

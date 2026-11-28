@@ -326,11 +326,13 @@ export async function appendAudit(row) {
   );
 }
 
-export async function listAudit(traceId, limit = 200) {
+export async function listAudit(traceId, limit = 200, tenantId = null) {
   return getPool().query(
     `SELECT node, event, decision, risk_flags, detail, created_at
-       FROM ${T.auditEvents} WHERE trace_id = $1 ORDER BY id ASC LIMIT $2`,
-    [traceId, limit]
+       FROM ${T.auditEvents}
+      WHERE trace_id = $1 AND ($3::text IS NULL OR tenant_id = $3)
+      ORDER BY id ASC LIMIT $2`,
+    [traceId, limit, tenantId]
   ).then((r) => r.rows);
 }
 

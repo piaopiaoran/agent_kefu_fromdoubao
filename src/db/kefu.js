@@ -134,6 +134,48 @@ export async function listTurns(sessionId, limit = 20) {
   return r.rows.reverse();
 }
 
+export async function listRunSummaries({ tenantId, limit = 30 }) {
+  const r = await getPool().query(
+    `SELECT trace_id, session_id, user_id, turn_no, user_text, answer, domains, agents,
+            path, turn_state, ttft_ms, latency_ms, tokens, cost_usd, citations, escalated, created_at
+       FROM ${T.turns}
+      WHERE tenant_id = $1
+      ORDER BY created_at DESC LIMIT $2`,
+    [tenantId, limit]
+  );
+  return r.rows;
+}
+
+export async function getRunByTrace({ traceId, tenantId }) {
+  const r = await getPool().query(
+    `SELECT * FROM ${T.turns} WHERE trace_id = $1 AND tenant_id = $2 LIMIT 1`,
+    [traceId, tenantId]
+  );
+  return r.rows[0] ?? null;
+}
+
+export async function listAgentRunsByTrace({ traceId, tenantId }) {
+  const r = await getPool().query(
+    `SELECT id, session_id, trace_id, agent_id, role, status, packet, tokens, latency_ms, created_at
+       FROM ${T.agentRuns}
+      WHERE trace_id = $1 AND tenant_id = $2
+      ORDER BY created_at ASC, agent_id ASC`,
+    [traceId, tenantId]
+  );
+  return r.rows;
+}
+
+export async function listHandoffsByTrace({ traceId, tenantId }) {
+  const r = await getPool().query(
+    `SELECT id, from_agent, to_agent, stage, packet, evidence_ids, fidelity, created_at
+       FROM ${T.handoffs}
+      WHERE trace_id = $1 AND tenant_id = $2
+      ORDER BY created_at ASC, from_agent ASC`,
+    [traceId, tenantId]
+  );
+  return r.rows;
+}
+
 /** 补写首字延迟 / 总延迟：LLM 与 SSE 都在图外测量，落库时回填一次。 */
 export async function patchTurnMetrics({ traceId, ttftMs, latencyMs }) {
   try {

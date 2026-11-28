@@ -6,8 +6,9 @@ import { config, PREFIX, KEFU_PHRASES } from "./config.js";
 import { createRuntime, createSession, extractInterrupt } from "./runtime.js";
 import { listAudit, listEvalRuns, listFacts, listRagDocuments } from "./db/queries.js";
 import {
-  claimEscalation, getSession, heartbeatEscalation, insertTurn, listEscalations,
-  listFeedback, listReviews, listServiceTickets, listSessionEvents, listSessions, listTurns,
+  claimEscalation, getRunByTrace, getSession, heartbeatEscalation, insertTurn,
+  listAgentRunsByTrace, listEscalations, listFeedback, listHandoffsByTrace,
+  listReviews, listRunSummaries, listServiceTickets, listSessionEvents, listSessions, listTurns,
   opsSnapshot, patchTurnMetrics, reclaimExpiredEscalations, resolveEscalation,
 } from "./db/kefu.js";
 import {
@@ -134,6 +135,62 @@ export function snapshotOf(sess, result) {
     memories: result.memories ?? null,
     audit: sess.auditor.events,
     usage: { ...sess.costLedger.summary(), rerank: extractRerankUsage(sess.auditor.events) },
+  };
+}
+
+/** 只读回放投影：不带 messages / 模型上下文，避免把隐式模型内容或原始记忆塞进控制台。 */
+export function presentReplaySnapshot(snapshot) {
+  const v = snapshot?.values ?? {};
+  return {
+    checkpointId: snapshot?.config?.configurable?.checkpoint_id ?? "",
+    step: snapshot?.metadata?.step ?? null,
+    source: snapshot?.metadata?.source ?? "",
+    next: snapshot?.next ?? [],
+    createdAt: snapshot?.createdAt ?? null,
+    values: {
+      identity: { traceId: v.identity?.traceId ?? "", sessionId: v.identity?.sessionId ?? "" },
+      input: v.input ? { text: trim(v.input.text), decision: v.input.decision, flags: v.input.flags ?? [] } : null,
+      session: v.session ? {
+        lifecycle: v.session.lifecycle, turnCount: v.session.turnCount,
+        priority: v.session.priority, ownerSeat: v.session.ownerSeat ?? null,
+      } : null,
+      intent: v.intent ? {
+        domains: v.intent.domains ?? [], priority: v.intent.priority, confidence: v.intent.confidence,
+        method: v.intent.method, sentiment: v.intent.sentiment, escalateRequired: v.intent.escalateRequired,
+      } : null,
+      risk: v.risk ?? null,
+      dispatch: v.dispatch ? {
+        agents: (v.dispatch.agents ?? []).map((a) => typeof a === "string" ? a : a.id), mode: v.dispatch.mode,
+      } : null,
+      memories: v.memories ? {
+        episodes: v.memories.episodes?.length ?? 0, facts: v.memories.facts?.length ?? 0,
+      } : null,
+      packets: (v.packets ?? []).map((p) => ({
+        id: p.id, agentId: p.agentId, role: p.role, claim: trim(p.claim), detail: trim(p.detail),
+        confidence: p.confidence, evidenceIds: p.evidenceIds ?? [], citations: p.citations ?? [],
+        costTokens: p.costTokens, latencyMs: p.latencyMs, needsEscalation: p.needsEscalation,
+        riskFlags: p.riskFlags ?? [], meta: p.meta ?? null,
+      })),
+      handoff: v.handoff ?? null,
+      compose: v.compose ? {
+        citations: v.compose.citations ?? [], tokens: v.compose.tokens, fastPath: v.compose.fastPath,
+        noEvidence: v.compose.noEvidence, escalate: v.compose.escalate, latencyMs: v.compose.latencyMs,
+      } : null,
+      toolPlan: (v.toolPlan ?? []).map((p) => ({
+        name: p.name, label: p.label, args: p.auth?.safeArgs ?? p.args,
+        decision: p.auth?.decision, reason: p.auth?.reason,
+      })),
+      toolResults: (v.toolResults ?? []).map((r) => ({
+        name: r.name, ok: r.ok, denied: r.denied, reason: r.reason, result: trim(r.result),
+      })),
+      approval: v.approval ?? null,
+      escalate: v.escalate ?? null,
+      cost: v.cost ?? null,
+      verdict: v.verdict ?? "",
+      refusalReason: v.refusalReason ?? "",
+      finalAnswer: trim(v.finalAnswer),
+      distillQueued: Boolean(v.distillQueued),
+    },
   };
 }
 
@@ -424,6 +481,64 @@ export function buildApp(runtime) {
         listTurns(req.params.id, 20),
       ]);
       res.json({ session, events, turns });
+    } catch (err) { res.status(503).json({ error: err.message }); }
+  });
+
+  // -------------------------------------------------------------------------
+  // 多 Agent 运行观测：按 trace 聚合持久化事实，不在请求时重放任何节点。
+  // -------------------------------------------------------------------------
+  app.get("/api/runs", async (req, res) => {
+    const tenantId = String(req.get("x-tenant-id") ?? "tenant-a");
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+    try {
+      res.json({ runs: await listRunSummaries({ tenantId, limit }) });
+    } catch (err) { res.status(503).json({ error: err.message }); }
+  });
+
+  app.get("/api/runs/:traceId", async (req, res) => {
+    const tenantId = String(req.get("x-tenant-id") ?? "tenant-a");
+    const traceId = String(req.params.traceId);
+    try {
+      const run = await getRunByTrace({ traceId, tenantId });
+      if (!run) return res.status(404).json({ error: "run_not_found" });
+      const [agentRuns, handoffs, audit] = await Promise.all([
+        listAgentRunsByTrace({ traceId, tenantId }),
+        listHandoffsByTrace({ traceId, tenantId }),
+        listAudit(traceId, 500, tenantId),
+      ]);
+      res.json({
+        run, agentRuns, handoffs, audit,
+        budgets: { globalTokenBudget: config.agents.globalTokenBudget, maxParallel: config.agents.maxParallel },
+      });
+    } catch (err) { res.status(503).json({ error: err.message }); }
+  });
+
+  // 只读 checkpoint 时间旅行：只 getStateHistory，不 invoke / resume，绝无工具副作用。
+  app.get("/api/runs/:traceId/replay", async (req, res) => {
+    const tenantId = String(req.get("x-tenant-id") ?? "tenant-a");
+    const traceId = String(req.params.traceId);
+    try {
+      const run = await getRunByTrace({ traceId, tenantId });
+      if (!run) return res.status(404).json({ error: "run_not_found" });
+      const sess = createSession(runtime, {
+        tenantId, userId: run.user_id, sessionId: run.session_id, channel: "web",
+      });
+      const snapshots = [];
+      let found = false;
+      let scanned = 0;
+      let truncated = false;
+      for await (const snapshot of sess.graph.getStateHistory(sess.runConfig)) {
+        scanned += 1;
+        if (snapshot.values?.identity?.traceId === traceId) {
+          found = true;
+          snapshots.push(presentReplaySnapshot(snapshot));
+        } else if (found) {
+          break;
+        }
+        if (scanned >= 2000) { truncated = true; break; }
+      }
+      snapshots.reverse();
+      res.json({ traceId, sessionId: run.session_id, snapshots, scanned, truncated, readOnly: true });
     } catch (err) { res.status(503).json({ error: err.message }); }
   });
 
